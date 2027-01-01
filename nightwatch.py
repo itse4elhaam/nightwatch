@@ -4,6 +4,7 @@ import os
 os.environ['NO_AT_BRIDGE'] = '1'
 
 import logging
+from pathlib import Path
 import signal
 import time
 
@@ -16,6 +17,8 @@ from gi.repository import AyatanaAppIndicator3, Gio, GLib, Gtk, Notify
 APP_ID = 'io.github.itse4elhaam.Nightwatch'
 LOGIN = 'org.freedesktop.login1'
 LOGIN_PATH = '/org/freedesktop/login1'
+UPOWER = 'org.freedesktop.UPower'
+UPOWER_PATH = '/org/freedesktop/UPower'
 SESSION = 'org.gnome.SessionManager'
 SESSION_PATH = '/org/gnome/SessionManager'
 
@@ -87,6 +90,10 @@ class Nightwatch(Gtk.Application):
         self.low_warned = False
         self.updating = False
 
+        self.lid_setting = Path(GLib.get_user_config_dir()) / 'nightwatch' / 'off-on-close'
+        self.off_on_close = self.lid_setting.is_file()
+        self.lid_closed = None
+
     def do_activate(self):
         if self.power is not None:
             return
@@ -102,6 +109,11 @@ class Nightwatch(Gtk.Application):
         self.toggle = Gtk.CheckMenuItem(label='Keep laptop awake')
         self.toggle.connect('toggled', self.on_toggle)
         menu.append(self.toggle)
+        lid_item = Gtk.CheckMenuItem(label='Turn off Nightwatch when lid closes')
+        lid_item.set_active(self.off_on_close)
+        lid_item.connect('toggled', self.on_lid_preference)
+        menu.append(lid_item)
+        self.watch_lid()
         self.status = Gtk.MenuItem(label='Normal sleep behavior')
         self.status.set_sensitive(False)
         menu.append(self.status)
@@ -129,6 +141,62 @@ class Nightwatch(Gtk.Application):
             notification.show()
         except GLib.Error:
             logging.exception('Could not show notification')
+
+    def on_lid_preference(self, item):
+        enabled = item.get_active()
+        if enabled == self.off_on_close:
+            return
+        try:
+            if enabled:
+                self.lid_setting.parent.mkdir(parents=True, exist_ok=True)
+                self.lid_setting.touch()
+            else:
+                self.lid_setting.unlink(missing_ok=True)
+        except OSError as error:
+            item.set_active(self.off_on_close)
+            self.notify('Could not save lid preference', str(error))
+            return
+        self.off_on_close = enabled
+
+    def watch_lid(self):
+        bus = self.power.system
+        bus.signal_subscribe(
+            UPOWER, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+            UPOWER_PATH, UPOWER, Gio.DBusSignalFlags.NONE, self.lid_changed)
+        bus.signal_subscribe(
+            LOGIN, LOGIN + '.Manager', 'PrepareForSleep', LOGIN_PATH, None,
+            Gio.DBusSignalFlags.NONE, self.sleep_changed)
+        self.refresh_lid()
+
+    def lid_changed(self, bus, sender, path, interface, signal, params):
+        _, changed, invalidated = params.unpack()
+        if 'LidIsClosed' in changed:
+            self.observe_lid(changed['LidIsClosed'])
+        elif 'LidIsClosed' in invalidated:
+            self.refresh_lid()
+
+    def sleep_changed(self, bus, sender, path, interface, signal, params):
+        # A close can race suspend. Check both before sleep and on resume.
+        self.refresh_lid()
+
+    def refresh_lid(self):
+        try:
+            result = self.power.system.call_sync(
+                UPOWER, UPOWER_PATH, 'org.freedesktop.DBus.Properties', 'Get',
+                GLib.Variant('(ss)', (UPOWER, 'LidIsClosed')),
+                GLib.VariantType.new('(v)'), Gio.DBusCallFlags.NONE, 1000, None)
+        except GLib.Error:
+            logging.warning('Lid state unavailable')
+            return
+        self.observe_lid(result.unpack()[0])
+
+    def observe_lid(self, closed):
+        if type(closed) is not bool or closed == self.lid_closed:
+            return
+        self.lid_closed = closed
+        if closed and self.off_on_close and self.power.enabled:
+            # Use the manual off path so all awake-mode cleanup stays together.
+            self.toggle.set_active(False)
 
     def on_toggle(self, item):
         if self.updating:

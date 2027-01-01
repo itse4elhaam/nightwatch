@@ -10,6 +10,11 @@ Click the moon in the top panel. Turn on **Keep laptop awake**. The icon becomes
 a sun, and Nightwatch blocks automatic suspend and lid-close sleep. You can still
 lock the screen and let it turn off. Turn the switch off when you're done.
 
+To end awake mode on lid close, check **Turn off Nightwatch when lid closes**.
+This preference starts unchecked and persists across restarts. It works on AC
+and battery. Nightwatch stays in the tray and leaves sleep to your normal power
+settings. Opening the lid leaves awake mode off.
+
 Built for Pop!_OS / GNOME with an AppIndicator tray. Other desktops aren't tested.
 
 ## The battery still matters
